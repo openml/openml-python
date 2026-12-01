@@ -16,7 +16,9 @@ HOMEPAGE = Path(__file__).resolve().parents[1] / "docs" / "index.md"
 EXAMPLES = re.findall(r"^```python\n(.*?)^```$", HOMEPAGE.read_text(encoding="utf-8"), re.M | re.S)
 
 
-@pytest.mark.parametrize("example", EXAMPLES)
+pytestmark = pytest.mark.parametrize("example", EXAMPLES)
+
+
 def test_homepage_example(example: str) -> None:
     """Run each standalone snippet with local data in place of server downloads."""
     dataset = openml.datasets.OpenMLDataset("credit-g", description=None)
