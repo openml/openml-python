@@ -113,7 +113,7 @@ jobs:
       if: matrix.os == 'ubuntu-latest'
       id: clone-services
       run: |
-        git clone --revision a411948cb41d9d9fd99099e103d7b6871138abf4 --depth 1 https://github.com/openml/services.git
+        git clone --revision 5e64b167af4dc6fef00271af2f308330ce2490e1 --depth 1 https://github.com/openml/services.git
 
     - name: Start Docker Services
       id: start-services
