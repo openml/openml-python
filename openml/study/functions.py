@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import warnings
 from functools import partial
-from typing import Any, overload
+from typing import Any, Callable, overload
 from typing_extensions import Literal
 
 import pandas as pd
@@ -537,6 +537,7 @@ def list_studies(
     uploader: list[str] | None = ...,
     benchmark_suite: int | None = ...,
     output_format: Literal["dict"] = "dict",
+    main_entity_type: Literal["dataset", "task", "run", "flow", "study"] | None = "run",
 ) -> dict: ...
 
 
@@ -548,6 +549,7 @@ def list_studies(
     uploader: list[str] | None = ...,
     benchmark_suite: int | None = ...,
     output_format: Literal["dataframe"] = "dataframe",
+    main_entity_type: Literal["dataset", "task", "run", "flow", "study"] | None = "run",
 ) -> pd.DataFrame: ...
 
 
@@ -558,6 +560,7 @@ def list_studies(
     uploader: list[str] | None = None,
     benchmark_suite: int | None = None,
     output_format: Literal["dict", "dataframe"] = "dict",
+    main_entity_type: Literal["dataset", "task", "run", "flow", "study"] | None = "run",
 ) -> dict | pd.DataFrame:
     """
     Return a list of all studies which are on OpenML.
@@ -578,6 +581,10 @@ def list_studies(
         The parameter decides the format of the output.
         - If 'dict' the output is a dict of dict
         - If 'dataframe' the output is a pandas DataFrame
+    main_entity_type: str, optional (default='run')
+        Filter studies for type of objects that are associated with the listed studies.
+        If `None`, no filter is applied and studies of all kinds are returned.
+
 
     Returns
     -------
@@ -621,12 +628,22 @@ def list_studies(
         )
         warnings.warn(msg, category=FutureWarning, stacklevel=2)
 
+    if main_entity_type not in [None, "dataset", "task", "run", "flow", "study"]:
+        msg = (
+            "`main_entity_type` must be one of dataset, task, run, flow, or study, "
+            "is {main_entity_type!r}."
+        )
+        raise ValueError(msg)
+
+    # The REST API uses the term 'implementation' for flows
+    study_type = "implementation" if main_entity_type == "flow" else main_entity_type
+
     return openml.utils._list_all(  # type: ignore
         list_output_format=output_format,  # type: ignore
         listing_call=_list_studies,
         offset=offset,
         size=size,
-        main_entity_type="run",
+        main_entity_type=study_type,
         status=status,
         uploader=uploader,
         benchmark_suite=benchmark_suite,
@@ -710,10 +727,13 @@ def __list_studies(
     studies = {}
     for study_ in study_dict["oml:study_list"]["oml:study"]:
         # maps from xml name to a tuple of (dict name, casting fn)
-        expected_fields = {
+        expected_fields: dict[str, tuple[str, Callable]] = {
             "oml:id": ("id", int),
             "oml:alias": ("alias", str),
-            "oml:main_entity_type": ("main_entity_type", str),
+            "oml:main_entity_type": (
+                "main_entity_type",
+                lambda m: "flow" if m == "implementation" else m,
+            ),
             "oml:benchmark_suite": ("benchmark_suite", int),
             "oml:name": ("name", str),
             "oml:status": ("status", str),

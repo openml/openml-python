@@ -76,7 +76,10 @@ class BaseStudy(OpenMLBase):
     ):
         self.study_id = study_id
         self.alias = alias
-        self.main_entity_type = main_entity_type
+        if main_entity_type == "implementation":
+            self.main_entity_type = "flow"
+        else:
+            self.main_entity_type = main_entity_type
         self.benchmark_suite = benchmark_suite
         self.name = name
         self.description = description
