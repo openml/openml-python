@@ -49,9 +49,8 @@ class OpenMLSplit:
 
         self.repeats = len(self.split)
 
-        # TODO(eddiebergman): Better error message
         if any(len(self.split[0]) != len(self.split[i]) for i in range(self.repeats)):
-            raise ValueError("")
+            raise ValueError(f"Error validating split {name}. Please contact the developers.")
 
         self.folds = len(self.split[0])
         self.samples = len(self.split[0][0])
