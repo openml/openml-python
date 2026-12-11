@@ -81,6 +81,6 @@ def test_parse_s3_url(url: str, path_prefix: str, expected: ParsedS3URL) -> None
 )
 def test_parse_s3_url_rejects_incomplete(url: str, path_prefix: str) -> None:
     kwargs = {"source": url}
-    kwargs |= {"path_prefix": path_prefix} if path_prefix == "default" else {}
+    kwargs |= {"path_prefix": path_prefix} if path_prefix != "default" else {}
     with pytest.raises(ValueError, match="object key"):
         S3Client._parse_s3_url(**kwargs)
