@@ -146,7 +146,7 @@ class TestOpenMLDataset(TestBase):
         assert datasets.empty
 
     @pytest.mark.production_server
-    def test_check_datasets_active(self):  # TODO: Make deactivated dataset on test server
+    def test_check_datasets_active(self):
         # Have to test on live because there is no deactivated dataset on the test server.
         self.use_production_server()
         active = openml.datasets.check_datasets_active(
@@ -354,14 +354,14 @@ class TestOpenMLDataset(TestBase):
             FileNotFoundError,
             r"Object at .* does not exist",
             s3_client.download_file,
-            source="https://data.openml.org/dataset20/i_do_not_exist.pq",
+            source="https://data.openml.org/datasets/0000/0020/i_do_not_exist.pq",
             exists_ok=True,
         )
 
     def test__download_s3_file_works_with_bucket_subdirectory(self):
         s3_client = S3Client()
         file_destination = s3_client.download_file(
-            source="https://data.openml.org/dataset61/dataset_61.pq",
+            source="https://data.openml.org/datasets/0000/0061/dataset_61.pq",
             exists_ok=True,
         )
         assert os.path.isfile(file_destination), (  # noqa: PTH113
@@ -399,32 +399,25 @@ class TestOpenMLDataset(TestBase):
             assert path == tmp_file_path
             assert path.is_file(), "_get_dataset_parquet returns path to real file"
 
-    def test__get_dataset_parquet_file_does_not_exist(self):  # TODO: Make use test server, weird
+    def test__get_dataset_parquet_file_does_not_exist(self):
         description = {
-            "oml:parquet_url": "https://data.openml.org/dataset20/does_not_exist.pq",
+            "oml:parquet_url": "https://data.openml.org/datasets/0000/0020/does_not_exist.pq",
             "oml:id": "20",
         }
         path = _get_dataset_parquet(description)
         assert path is None, "_get_dataset_parquet returns None if no file is found"
 
+    @pytest.mark.test_server
     def test__getarff_md5_issue(self):
-        description = {
-            "oml:id": 5,
-            "oml:md5_checksum": "abc",
-            "oml:url": "https://www.openml.org/data/download/61",
-        }
-        n = openml.config.connection_n_retries
-        openml.config.connection_n_retries = 1
+        dataset = openml.datasets.get_dataset(61, download_data=False)
+        assert dataset.url is not None
+        dataset.md5_checksum = "abc"
 
-        self.assertRaisesRegex(  # noqa: PT027
+        with pytest.raises(
             OpenMLHashException,
-            "Checksum of downloaded file is unequal to the expected checksum abc "
-            "when downloading https://www.openml.org/data/download/61.",
-            _get_dataset_arff,
-            description,
-        )
-
-        openml.config.connection_n_retries = n
+            match=r"expected checksum abc when downloading .*",
+        ):
+            _get_dataset_arff(dataset)
 
     @pytest.mark.test_server
     def test__get_dataset_features(self):

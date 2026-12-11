@@ -233,8 +233,9 @@ class S3Client:
                 # Server archive changed?
                 object_source = f"{parsed_url.endpoint}/{parsed_url.bucket}/{obj_key}"
                 file_destination = Path(openml.config.get_download_path(object_source))
-                if (file_destination.parent / file_destination.stem).exists():
-                    shutil.rmtree(file_destination.parent / file_destination.stem)
+                extracted_archive_path = file_destination.parent / file_destination.stem
+                if extracted_archive_path.exists():
+                    shutil.rmtree(extracted_archive_path)
 
                 # No need to redownload file
                 with contextlib.suppress(FileExistsError):
