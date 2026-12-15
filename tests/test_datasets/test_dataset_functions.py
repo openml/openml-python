@@ -113,11 +113,6 @@ class TestOpenMLDataset(TestBase):
         return self.http_client.cache_path_from_url(f"data/{did}")
 
     @pytest.mark.test_server
-    def test_list_datasets_length(self):
-        datasets = openml.datasets.list_datasets()
-        assert len(datasets) >= 100
-
-    @pytest.mark.test_server
     def test_list_datasets_paginate(self):
         size = 10
         max = 100  # noqa: A001
@@ -1486,6 +1481,12 @@ def test_tag_untag_dataset():
     assert tag in all_tags
     all_tags = _tag_entity("data", 1, tag, untag=True)
     assert tag not in all_tags
+
+
+@pytest.mark.test_server
+def test_list_datasets_length():
+    datasets = openml.datasets.list_datasets()
+    assert len(datasets) >= 100
 
 
 @pytest.mark.parametrize(
