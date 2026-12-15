@@ -113,14 +113,6 @@ class TestOpenMLDataset(TestBase):
         return self.http_client.cache_path_from_url(f"data/{did}")
 
     @pytest.mark.test_server
-    def test_tag_untag_dataset(self):
-        tag = f"test_tag_{random.randint(1, 1000000)}"  # noqa: S311
-        all_tags = _tag_entity("data", 1, tag)
-        assert tag in all_tags
-        all_tags = _tag_entity("data", 1, tag, untag=True)
-        assert tag not in all_tags
-
-    @pytest.mark.test_server
     def test_list_datasets_length(self):
         datasets = openml.datasets.list_datasets()
         assert len(datasets) >= 100
@@ -1485,6 +1477,15 @@ class TestOpenMLDataset(TestBase):
 
         # Reverting to test server
         assert len(datasets_a) == len(datasets_b)
+
+
+@pytest.mark.test_server
+def test_tag_untag_dataset():
+    tag = f"test_tag_{random.randint(1, 1000000)}"  # noqa: S311
+    all_tags = _tag_entity("data", 1, tag)
+    assert tag in all_tags
+    all_tags = _tag_entity("data", 1, tag, untag=True)
+    assert tag not in all_tags
 
 
 @pytest.mark.parametrize(
