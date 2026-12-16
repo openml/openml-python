@@ -202,31 +202,6 @@ def _expected_static_cache_state(root_dir: Path) -> list[Path]:
     _c_root_dir = root_dir / "org" / "openml" / "test"
     res_paths = [root_dir, _c_root_dir]
 
-    for _d in ["datasets", "tasks"]:
-        res_paths.append(_c_root_dir / _d)
-
-    for _id in ["-1", "2"]:
-        tmp_p = _c_root_dir / "datasets" / _id
-        res_paths.extend(
-            [
-                tmp_p / "dataset.arff",
-                tmp_p / "features.xml",
-                tmp_p / "qualities.xml",
-                tmp_p / "description.xml",
-            ]
-        )
-
-    res_paths.append(_c_root_dir / "datasets" / "30" / "dataset_30.pq")
-
-    for _id in ["1", "3", "1882"]:
-        tmp_p = _c_root_dir / "tasks" / _id
-        res_paths.extend(
-            [
-                tmp_p / "datasplits.arff",
-                tmp_p / "task.xml",
-            ]
-        )
-
     res_paths.extend(
         [
             _c_root_dir / "api" / "v1" / "xml" / "setup",
@@ -238,12 +213,43 @@ def _expected_static_cache_state(root_dir: Path) -> list[Path]:
         ]
     )
 
+    res_paths.extend(
+        [
+            _c_root_dir / "api" / "v1" / "xml" / "data",
+            _c_root_dir / "api" / "v1" / "xml" / "data" / "qualities",
+            _c_root_dir / "api" / "v1" / "xml" / "data" / "features",
+            _c_root_dir / "api" / "v1" / "xml" / "data" / "2",
+            _c_root_dir / "api" / "v1" / "xml" / "data" / "2" / "body.xml",
+            _c_root_dir / "api" / "v1" / "xml" / "data" / "qualities" / "2",
+            _c_root_dir / "api" / "v1" / "xml" / "data" / "qualities" / "2" / "body.xml",
+            _c_root_dir / "api" / "v1" / "xml" / "data" / "features" / "2",
+            _c_root_dir / "api" / "v1" / "xml" / "data" / "features" / "2" / "body.xml",
+            _c_root_dir / "data" / "download" / "1666876" / "phpFsFYVN" / "body.arff",
+        ]
+    )
+
+    res_paths.extend(
+        [
+            _c_root_dir / "api_splits" / "get" / "1882" / "Task_1882_splits.arff" / "body.arff",
+            _c_root_dir / "api_splits" / "get" / "3" / "Task_3_splits.arff" / "body.arff",
+            _c_root_dir / "api_splits" / "get" / "1" / "Task_1_splits.arff" / "body.arff",
+            _c_root_dir / "api" / "v1" / "xml" / "task" / "1882" / "body.xml",
+            _c_root_dir / "api" / "v1" / "xml" / "task" / "3" / "body.xml",
+            _c_root_dir / "api" / "v1" / "xml" / "task" / "1" / "body.xml",
+        ]
+    )
+
     return res_paths
 
 
 def assert_static_test_cache_correct(root_dir: Path) -> None:
     for p in _expected_static_cache_state(root_dir):
         assert p.exists(), f"Expected path {p} exists"
+
+
+@pytest.fixture(scope="session")
+def long_version_new(request):
+    return request.config.getoption("--long")
 
 
 @pytest.fixture(scope="class")
@@ -327,7 +333,7 @@ def with_test_cache(test_files_directory, request):
         shutil.rmtree(tmp_cache)
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def static_cache_dir():
     return Path(__file__).parent / "files"
 

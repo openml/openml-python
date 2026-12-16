@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from openml import OpenMLSplit
 from openml.testing import TestBase
@@ -27,9 +28,11 @@ class OpenMLSplitTest(TestBase):
             / "org"
             / "openml"
             / "test"
-            / "tasks"
+            / "api_splits"
+            / "get"
             / "1882"
-            / "datasplits.arff"
+            / "Task_1882_splits.arff"
+            / "body.arff"
         )
         # Use a unique temp directory for each test to avoid race conditions
         # when running tests in parallel (see issue #1641)
@@ -87,17 +90,8 @@ class OpenMLSplitTest(TestBase):
         train_split, test_split = split.get(fold=5, repeat=2)
         assert train_split.shape[0] == 808
         assert test_split.shape[0] == 90
-        self.assertRaisesRegex(  # noqa: PT027
-            ValueError,
-            "Repeat 10 not known",
-            split.get,
-            10,
-            2,
-        )
-        self.assertRaisesRegex(  # noqa: PT027
-            ValueError,
-            "Fold 10 not known",
-            split.get,
-            2,
-            10,
-        )
+        with pytest.raises(ValueError, match="Repeat 10 not known"):
+            split.get(10, 2)
+
+        with pytest.raises(ValueError, match="Fold 10 not known"):
+            split.get(2, 10)
