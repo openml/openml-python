@@ -435,7 +435,8 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
         if format.lower() == "arff":
             return_type = arff.DENSE
         elif format.lower() == "sparse_arff":
-            return_type = arff.COO
+            # LOD keeps one (possibly empty) dict per row, so all-zero rows are not lost
+            return_type = arff.LOD
         else:
             raise ValueError(f"Unknown data format {format}")
 
@@ -522,9 +523,18 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
             attribute_names.append(name)
 
         if self.format.lower() == "sparse_arff":
-            X = data["data"]
-            X_shape = (max(X[1]) + 1, max(X[2]) + 1)
-            X = scipy.sparse.coo_matrix((X[0], (X[1], X[2])), shape=X_shape, dtype=np.float32)
+            rows: list[int] = []
+            cols: list[int] = []
+            values: list[Any] = []
+            for row_idx, row in enumerate(data["data"]):
+                for col_idx, value in row.items():
+                    rows.append(row_idx)
+                    cols.append(col_idx)
+                    values.append(value)
+            # Take the shape from the file, not from the largest non-zero index:
+            # rows or columns that are all zero at the end must not be dropped.
+            X_shape = (len(data["data"]), len(attribute_names))
+            X = scipy.sparse.coo_matrix((values, (rows, cols)), shape=X_shape, dtype=np.float32)
             X = X.tocsr()
         elif self.format.lower() == "arff":
             X = pd.DataFrame(data["data"], columns=attribute_names)

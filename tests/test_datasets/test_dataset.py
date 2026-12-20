@@ -54,6 +54,37 @@ def test__unpack_categories_with_nan_likes():
     assert list(clean_series.cat.categories.values) == list("ab")
 
 
+def test_get_data_sparse_arff_keeps_all_zero_rows_and_columns(tmp_path):
+    """Rows and columns that are all zero at the end of a sparse ARFF must not be dropped."""
+    arff_file = tmp_path / "dataset.arff"
+    arff_file.write_text(
+        "@RELATION toy\n"
+        "@ATTRIBUTE a NUMERIC\n"
+        "@ATTRIBUTE b NUMERIC\n"
+        "@ATTRIBUTE c NUMERIC\n"
+        "@ATTRIBUTE class NUMERIC\n"
+        "@DATA\n"
+        "{0 1, 3 1}\n"
+        "{1 2, 3 1}\n"
+        "{}\n",
+    )
+    dataset = OpenMLDataset(
+        name="toy",
+        description="toy",
+        data_format="sparse_arff",
+        data_file=str(arff_file),
+    )
+
+    X, _, _, attribute_names = dataset.get_data()
+
+    assert attribute_names == ["a", "b", "c", "class"]
+    assert X.shape == (3, 4)
+    np.testing.assert_array_equal(
+        X.sparse.to_dense().to_numpy(),
+        [[1, 0, 0, 1], [0, 2, 0, 1], [0, 0, 0, 0]],
+    )
+
+
 @pytest.mark.production_server
 def test_get_data_pandas():
     """Test get_data returns correct pandas DataFrame."""

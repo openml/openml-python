@@ -593,6 +593,15 @@ def create_dataset(  # noqa: C901, PLR0912, PLR0915
             )
     elif isinstance(data, coo_matrix):
         data_format = "sparse_arff"
+        # liac-arff writes a COO matrix only up to its last non-zero row, so
+        # rows that are all zero at the end would be silently dropped. Writing
+        # one dict per row keeps every row.
+        csr = data.tocsr()
+        csr.sort_indices()
+        data = [
+            dict(zip(csr.indices[start:end].tolist(), csr.data[start:end].tolist(), strict=True))
+            for start, end in zip(csr.indptr[:-1], csr.indptr[1:], strict=True)
+        ]
     else:
         raise ValueError(
             "When giving a list or a numpy.ndarray, "
