@@ -7,7 +7,9 @@ import logging
 import os
 import pickle
 import re
+import struct
 import warnings
+import zlib
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -261,7 +263,7 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
             )
             self.data_pickle_file = data_pickle if Path(data_pickle).exists() else None
             self.data_feather_file = data_feather if Path(data_feather).exists() else None
-            self.feather_attribute_file = feather_attribute if Path(feather_attribute) else None
+            self.feather_attribute_file = feather_attribute if feather_attribute.exists() else None
         else:
             self.data_pickle_file = None
             self.data_feather_file = None
@@ -409,8 +411,6 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
         """
         # TODO: add a partial read method which only returns the attribute
         # headers of the corresponding .arff file!
-        import struct
-
         filename = self.data_file
         assert filename is not None
         filepath = Path(filename)
@@ -620,24 +620,163 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
         try:
             data = pd.read_parquet(data_file)
         except Exception as e:
-            raise Exception(f"File: {data_file}") from e
+            raise ValueError(
+                f"Could not read parquet file '{data_file}'; the file may be corrupt.",
+            ) from e
         categorical = [data[c].dtype.name == "category" for c in data.columns]
         attribute_names = list(data.columns)
         return attribute_names, categorical, data
 
-    def _load_data(self) -> tuple[pd.DataFrame, list[bool], list[str]]:  # noqa: PLR0912, C901, PLR0915
-        """Load data from compressed format or arff. Download data if not present on disk."""
+    def _primary_data_file(self) -> Path | None:
+        """Return the downloaded arff/parquet file backing the compressed cache."""
+        file_to_load = self.parquet_file if self.parquet_file is not None else self.data_file
+        return None if file_to_load is None else Path(file_to_load)
+
+    def _can_redownload_data(self) -> bool:
+        """Whether the data file can be fetched again from the server."""
+        return self.dataset_id is not None and (
+            self.url is not None or self._parquet_url is not None
+        )
+
+    def _forget_data_file(self, path: Path) -> None:
+        if self.parquet_file is not None and Path(self.parquet_file) == path:
+            self.parquet_file = None
+        if self.data_file is not None and Path(self.data_file) == path:
+            self.data_file = None
+
+    @staticmethod
+    def _is_corrupt_primary_error(primary: Path, error: Exception) -> bool:
+        """Whether ``error`` indicates the downloaded data file itself is corrupt.
+
+        Deliberately specific: format or programming errors raised while
+        interpreting otherwise readable data must not trigger a deletion.
+        """
+        if isinstance(
+            error,
+            (
+                arff.ArffException,
+                EOFError,
+                UnicodeDecodeError,
+                gzip.BadGzipFile,
+                zlib.error,
+            ),
+        ):
+            return True
+        # _parse_data_from_pq wraps parquet read failures (e.g. pyarrow's
+        # ArrowInvalid, a ValueError) in a ValueError naming the file.
+        return primary.suffix == ".pq" and isinstance(error, ValueError)
+
+    def _load_from_primary_file(self) -> tuple[pd.DataFrame, list[bool], list[str]]:
+        """Load data from the arff/parquet file, rebuilding the compressed cache.
+
+        If that file is missing or corrupt and the dataset can be downloaded
+        again, only that file is removed and a single re-download is tried.
+        Otherwise a clear error naming the file is raised and nothing is
+        deleted.
+        """
+        primary = self._primary_data_file()
+        if primary is not None and primary.exists():
+            try:
+                data, cats, attrs = self._cache_compressed_file_from_file(primary)
+            except Exception as e:
+                if not self._is_corrupt_primary_error(primary, e):
+                    raise
+                if not self._can_redownload_data():
+                    raise ValueError(
+                        f"The data file '{primary}' for dataset {self.id} appears to be "
+                        f"corrupt and cannot be downloaded again automatically. "
+                        f"Please check the file, or delete it and fetch the dataset "
+                        f"again. Original error: {e}",
+                    ) from e
+                logger.warning(
+                    f"Detected a corrupt data file when loading dataset {self.id} "
+                    f"from '{primary}'. Error message was: {e}. Removing only that "
+                    f"file and downloading the dataset again.",
+                )
+                primary.unlink(missing_ok=True)
+                self._forget_data_file(primary)
+            else:
+                return _ensure_dataframe(data, attrs), cats, attrs
+        elif primary is not None:
+            if not self._can_redownload_data():
+                raise ValueError(
+                    f"Cannot find data file for dataset {self.name} at location "
+                    f"'{primary}'. The cached data may be corrupt or incomplete; "
+                    f"please fetch the dataset again.",
+                )
+            logger.warning(
+                f"Data file '{primary}' for dataset {self.id} is missing, so the "
+                f"cache may be corrupt or incomplete. Downloading the dataset again.",
+            )
+            self._forget_data_file(primary)
+        elif not self._can_redownload_data():
+            raise ValueError(
+                f"No data file available for dataset {self.name} and it cannot be "
+                f"downloaded again automatically.",
+            )
+
+        return self._redownload_and_load_data()
+
+    def _redownload_and_load_data(self) -> tuple[pd.DataFrame, list[bool], list[str]]:
+        """Download the data file once and load it, with a clear error on failure."""
+        try:
+            self._download_data()
+            downloaded = self._primary_data_file()
+            if downloaded is None or not downloaded.exists():
+                raise ValueError(
+                    f"Re-downloading dataset {self.id} did not produce a data file.",
+                )
+            data, cats, attrs = self._cache_compressed_file_from_file(downloaded)
+        except Exception as e:
+            raise ValueError(
+                f"Dataset {self.id} could not be loaded: the cached data file was "
+                f"corrupt or missing and the single re-download attempt also "
+                f"failed. Please clear the cache for this dataset (or fetch it "
+                f"with force_refresh_cache=True) and try again. Error was: {e}",
+            ) from e
+        return _ensure_dataframe(data, attrs), cats, attrs
+
+    def _discard_compressed_cache_file(self, path: Path) -> None:
+        """Remove only the given derived cache file and forget its location."""
+        path.unlink(missing_ok=True)
+        if self.data_pickle_file is not None and Path(self.data_pickle_file) == path:
+            self.data_pickle_file = None
+        if self.data_feather_file is not None and Path(self.data_feather_file) == path:
+            self.data_feather_file = None
+        if self.feather_attribute_file is not None and Path(self.feather_attribute_file) == path:
+            self.feather_attribute_file = None
+
+    def _load_primary_keeping_cache(self) -> tuple[pd.DataFrame, list[bool], list[str]]:
+        """Load from the data file without deleting or overwriting the cache.
+
+        Used for dependency errors, which are not corruption: the cache file
+        may load again under other dependency versions.
+        """
+        primary = self._primary_data_file()
+        if primary is not None and primary.exists():
+            try:
+                attr, cat, df = self._parse_data_from_file(primary)
+            except Exception as parse_error:
+                if not self._is_corrupt_primary_error(primary, parse_error):
+                    raise
+            else:
+                return _ensure_dataframe(df, attr), cat, attr
+        return self._load_from_primary_file()
+
+    def _load_data(self) -> tuple[pd.DataFrame, list[bool], list[str]]:
+        """Load data from compressed format or arff. Download data if not present on disk.
+
+        A corrupt compressed cache file is removed (only that file) and
+        rebuilt from the downloaded data file; a corrupt or missing data
+        file is re-downloaded once. See ``_load_from_primary_file``.
+        """
         need_to_create_pickle = self.cache_format == "pickle" and self.data_pickle_file is None
-        need_to_create_feather = self.cache_format == "feather" and self.data_feather_file is None
+        need_to_create_feather = self.cache_format == "feather" and (
+            self.data_feather_file is None or self.feather_attribute_file is None
+        )
 
         if need_to_create_pickle or need_to_create_feather:
-            if self.data_file is None:
-                self._download_data()
-
-            file_to_load = self.data_file if self.parquet_file is None else self.parquet_file
-            assert file_to_load is not None
-            data, cats, attrs = self._cache_compressed_file_from_file(Path(file_to_load))
-            return _ensure_dataframe(data, attrs), cats, attrs
+            return self._load_from_primary_file()
 
         # helper variable to help identify where errors occur
         fpath = self.data_feather_file if self.cache_format == "feather" else self.data_pickle_file
@@ -656,17 +795,25 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
                 with self.data_pickle_file.open("rb") as fh:
                     data, categorical, attribute_names = pickle.load(fh)  # noqa: S301
 
-        except FileNotFoundError as e:
-            raise ValueError(
-                f"Cannot find file for dataset {self.name} at location '{fpath}'."
-            ) from e
-        except (EOFError, ModuleNotFoundError, ValueError, AttributeError) as e:
-            error_message = getattr(e, "message", e.args[0])
+        except FileNotFoundError:
+            logger.warning(
+                f"Cached {self.cache_format} file '{fpath}' for dataset {self.id} "
+                f"is missing, so the cache may be corrupt or incomplete. "
+                f"Rebuilding it from the data file.",
+            )
+            return self._load_from_primary_file()
+        except (
+            EOFError,
+            pickle.UnpicklingError,
+            ModuleNotFoundError,
+            AttributeError,
+            ValueError,
+            TypeError,
+            IndexError,
+            struct.error,
+        ) as e:
             hint = ""
-
-            if isinstance(e, EOFError):
-                readable_error = "Detected a corrupt cache file"
-            elif isinstance(e, (ModuleNotFoundError, AttributeError)):
+            if isinstance(e, (ModuleNotFoundError, AttributeError)):
                 readable_error = "Detected likely dependency issues"
                 hint = (
                     "This can happen if the cache was constructed with a different pandas version "
@@ -674,35 +821,37 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
                 )
                 if isinstance(e, ModuleNotFoundError):
                     hint += "https://github.com/openml/openml-python/issues/918. "
-                elif isinstance(e, AttributeError):
+                else:
                     hint += "https://github.com/openml/openml-python/pull/1121. "
-
-            elif isinstance(e, ValueError) and "unsupported pickle protocol" in e.args[0]:
+            elif isinstance(e, ValueError) and "unsupported pickle protocol" in str(e):
                 readable_error = "Encountered unsupported pickle protocol"
             else:
-                raise e
+                readable_error = "Detected a corrupt cache file"
 
+            is_dependency_error = isinstance(e, (ModuleNotFoundError, AttributeError))
+            action = (
+                "Keeping that cache file (it may load with other dependency "
+                "versions) and loading data from the data file instead. "
+                "Please manually delete the cache file if you want OpenML-Python "
+                "to attempt to reconstruct it."
+                if is_dependency_error
+                else "Removing only that cache file and rebuilding it from the data file."
+            )
             logger.warning(
                 f"{readable_error} when loading dataset {self.id} from '{fpath}'. "
                 f"{hint}"
-                f"Error message was: {error_message}. "
-                "We will continue loading data from the arff-file, "
-                "but this will be much slower for big datasets. "
-                "Please manually delete the cache file if you want OpenML-Python "
-                "to attempt to reconstruct it.",
+                f"Error message was: {e}. {action}",
             )
-            file_to_load = self.data_file if self.parquet_file is None else self.parquet_file
-            assert file_to_load is not None
-            attr, cat, df = self._parse_data_from_file(Path(file_to_load))
-            return _ensure_dataframe(df), cat, attr
+            assert fpath is not None
+            if is_dependency_error:
+                return self._load_primary_keeping_cache()
+            self._discard_compressed_cache_file(Path(fpath))
+            return self._load_from_primary_file()
 
         data_up_to_date = isinstance(data, pd.DataFrame) or scipy.sparse.issparse(data)
         if self.cache_format == "pickle" and not data_up_to_date:
             logger.info("Updating outdated pickle file.")
-            file_to_load = self.data_file if self.parquet_file is None else self.parquet_file
-            assert file_to_load is not None
-
-            data, cats, attrs = self._cache_compressed_file_from_file(Path(file_to_load))
+            return self._load_from_primary_file()
 
         return _ensure_dataframe(data, attribute_names), categorical, attribute_names
 
