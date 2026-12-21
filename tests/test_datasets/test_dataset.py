@@ -1,7 +1,9 @@
 # License: BSD 3-Clause
 from __future__ import annotations
 
+import logging
 import os
+import pickle
 import shutil
 from pathlib import Path
 from time import time
@@ -488,3 +490,214 @@ def test__read_qualities(static_cache_dir, workdir, mocker):
     assert len(qualities) == 106
     assert pickle_mock.load.call_count == 0
     assert pickle_mock.dump.call_count == 1
+
+
+_CORRUPT_CACHE_ARFF = """@relation test
+@attribute a numeric
+@attribute class {x,y}
+@data
+1,x
+2,y
+3,x
+"""
+
+
+def _corrupt_cache_dataset(tmp_path, cache_format="pickle", *, downloadable=True):
+    data_file = tmp_path / "dataset.arff"
+    data_file.write_text(_CORRUPT_CACHE_ARFF)
+    kwargs = {}
+    if downloadable:
+        kwargs = {"dataset_id": 999999, "url": "https://example.invalid/dataset.arff"}
+    return OpenMLDataset(
+        name="test",
+        description="test",
+        data_file=str(data_file),
+        cache_format=cache_format,
+        **kwargs,
+    )
+
+
+def _mock_redownload(monkeypatch, tmp_path, *, healthy=True):
+    calls = []
+
+    def fake_download(self):
+        calls.append(1)
+        target = tmp_path / "redownloaded.arff"
+        target.write_text(
+            _CORRUPT_CACHE_ARFF if healthy else "@relation broken\n@data\nnot,valid\x00",
+        )
+        self.parquet_file = None
+        self.data_file = str(target)
+
+    monkeypatch.setattr(OpenMLDataset, "_download_data", fake_download)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        pytest.param(lambda p: p.write_bytes(b""), id="empty"),
+        pytest.param(lambda p: p.write_bytes(b"not a pickle \x00\x01 garbage"), id="garbage"),
+        pytest.param(
+            lambda p: p.write_bytes(p.read_bytes()[: len(p.read_bytes()) // 2]),
+            id="truncated",
+        ),
+        pytest.param(
+            lambda p: p.write_bytes(pickle.dumps(("nonsense",))),
+            id="wrong-content",
+        ),
+    ],
+)
+def test_get_data_corrupt_pickle_cache_rebuilt(tmp_path, caplog, corrupt):
+    """Corrupt pickle cache is removed and rebuilt from the primary file (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path)
+    dataset.get_data()
+    pickle_file = Path(dataset.data_pickle_file)
+    corrupt(pickle_file)
+
+    reloaded = _corrupt_cache_dataset(tmp_path)
+    with caplog.at_level(logging.WARNING, logger="openml.datasets.dataset"):
+        data, _, _, _ = reloaded.get_data()
+
+    assert data.shape == (3, 2)
+    assert str(pickle_file) in caplog.text
+    # The corrupt file was replaced, so the next load needs no recovery.
+    assert pickle_file.stat().st_size > 0
+    data, _, _, _ = _corrupt_cache_dataset(tmp_path).get_data()
+    assert data.shape == (3, 2)
+
+
+@pytest.mark.parametrize("corrupt_target", ["feather", "feather_attributes"])
+def test_get_data_corrupt_feather_cache_rebuilt(tmp_path, caplog, corrupt_target):
+    """Corrupt feather cache (or its attributes file) is rebuilt (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path, cache_format="feather")
+    dataset.get_data()
+    target = Path(
+        dataset.data_feather_file
+        if corrupt_target == "feather"
+        else dataset.feather_attribute_file,
+    )
+    target.write_bytes(b"garbage, not feather/pickle data")
+
+    reloaded = _corrupt_cache_dataset(tmp_path, cache_format="feather")
+    with caplog.at_level(logging.WARNING, logger="openml.datasets.dataset"):
+        data, _, _, _ = reloaded.get_data()
+
+    assert data.shape == (3, 2)
+    assert str(target) in caplog.text
+    assert target.stat().st_size > 0
+
+
+def test_get_data_corrupt_arff_redownloaded_once(tmp_path, monkeypatch, caplog):
+    """A corrupt downloaded ARFF file is cleared and re-downloaded once (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path)
+    Path(dataset.data_file).write_text("@relation broken\n@data\nnot,valid\x00")
+    calls = _mock_redownload(monkeypatch, tmp_path)
+
+    with caplog.at_level(logging.WARNING, logger="openml.datasets.dataset"):
+        data, _, _, _ = dataset.get_data()
+
+    assert data.shape == (3, 2)
+    assert len(calls) == 1
+    assert not (tmp_path / "dataset.arff").exists()
+    assert "dataset.arff" in caplog.text
+
+
+def test_get_data_corrupt_parquet_redownloaded_once(tmp_path, monkeypatch):
+    """A corrupt downloaded parquet file is cleared and re-downloaded once (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path)
+    parquet_file = tmp_path / "dataset.pq"
+    parquet_file.write_bytes(b"garbage parquet")
+    dataset.parquet_file = str(parquet_file)
+    calls = _mock_redownload(monkeypatch, tmp_path)
+
+    data, _, _, _ = dataset.get_data()
+
+    assert data.shape == (3, 2)
+    assert len(calls) == 1
+    assert not parquet_file.exists()
+
+
+def test_get_data_corrupt_cache_and_missing_primary_redownloaded(tmp_path, monkeypatch):
+    """Corrupt pickle plus a missing primary file recovers via re-download (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path)
+    dataset.get_data()
+    Path(dataset.data_pickle_file).write_bytes(b"garbage")
+    Path(dataset.data_file).unlink()
+    calls = _mock_redownload(monkeypatch, tmp_path)
+
+    reloaded = _corrupt_cache_dataset(tmp_path)
+    Path(reloaded.data_file).unlink()  # helper rewrites it; keep it missing
+    data, _, _, _ = reloaded.get_data()
+
+    assert data.shape == (3, 2)
+    assert len(calls) == 1
+
+
+def test_get_data_still_corrupt_after_redownload_clear_error(tmp_path, monkeypatch):
+    """If the re-download is also corrupt, fail clearly after one retry (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path)
+    Path(dataset.data_file).write_text("@relation broken\n@data\nnot,valid\x00")
+    calls = _mock_redownload(monkeypatch, tmp_path, healthy=False)
+
+    with pytest.raises(ValueError, match="corrupt"):
+        dataset.get_data()
+
+    assert len(calls) == 1
+
+
+def test_get_data_corrupt_local_file_not_deleted(tmp_path):
+    """Without a download source, a corrupt local file is kept and explained (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path, downloadable=False)
+    Path(dataset.data_file).write_text("@relation broken\n@data\nnot,valid\x00")
+
+    with pytest.raises(ValueError, match="corrupt"):
+        dataset.get_data()
+
+    assert Path(dataset.data_file).exists()
+
+
+def test_get_data_healthy_cache_no_redownload(tmp_path, monkeypatch):
+    """A healthy cache is used as-is, without any re-download (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path)
+    dataset.get_data()
+
+    def fail_download(_dataset):
+        raise AssertionError("healthy cache must not trigger a download")
+
+    monkeypatch.setattr(OpenMLDataset, "_download_data", fail_download)
+    data, _, _, _ = _corrupt_cache_dataset(tmp_path).get_data()
+    assert data.shape == (3, 2)
+
+
+def test_get_data_dependency_error_cache_not_deleted(tmp_path, monkeypatch):
+    """Dependency errors are not corruption: keep the cache file (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path)
+    dataset.get_data()
+    pickle_file = Path(dataset.data_pickle_file)
+    original = pickle_file.read_bytes()
+
+    def raise_dependency_error(_fh):
+        raise ModuleNotFoundError("No module named 'gone'")
+
+    monkeypatch.setattr("openml.datasets.dataset.pickle.load", raise_dependency_error)
+    data, _, _, _ = _corrupt_cache_dataset(tmp_path).get_data()
+
+    assert data.shape == (3, 2)
+    assert pickle_file.read_bytes() == original
+
+
+def test_get_data_permission_error_not_suppressed(tmp_path, monkeypatch):
+    """Permission errors propagate and the cache file is kept (#1012)."""
+    dataset = _corrupt_cache_dataset(tmp_path)
+    dataset.get_data()
+    pickle_file = Path(dataset.data_pickle_file)
+
+    def raise_permission_error(_fh):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("openml.datasets.dataset.pickle.load", raise_permission_error)
+    with pytest.raises(PermissionError):
+        _corrupt_cache_dataset(tmp_path).get_data()
+
+    assert pickle_file.exists()
