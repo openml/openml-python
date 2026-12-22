@@ -1958,3 +1958,30 @@ def test_get_dataset_parquet(requests_mock, test_files_directory, test_server_v1
     assert dataset.parquet_file is not None
     assert os.path.isfile(dataset.parquet_file)  # noqa: PTH113
     assert dataset.data_file is None  # is alias for arff path
+
+
+def test_create_dataset_sparse_keeps_trailing_all_zero_rows():
+    """A sparse matrix whose last rows are all zero must keep those rows in the ARFF."""
+    sparse_data = scipy.sparse.coo_matrix(
+        np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]),
+    )
+
+    dataset = create_dataset(
+        name="sparse-trailing-zero-rows",
+        description="Sparse dataset whose last rows are all zero",
+        creator=None,
+        contributor=None,
+        collection_date=None,
+        language="English",
+        licence=None,
+        default_target_attribute="y",
+        row_id_attribute=None,
+        ignore_attribute=None,
+        citation=None,
+        attributes=[("x1", "REAL"), ("x2", "REAL"), ("y", "REAL")],
+        data=sparse_data,
+        version_label="test",
+    )
+
+    decoded = arff.loads(dataset._dataset, return_type=arff.LOD)
+    assert decoded["data"] == [{0: 1.0, 2: 1.0}, {1: 1.0}, {}, {}]
