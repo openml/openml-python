@@ -626,7 +626,7 @@ class OpenMLRun(OpenMLBase):
         scores = []
         for rep in values_predict:  # noqa: PLC0206, RUF100
             for fold in values_predict[rep]:
-                last_sample = len(values_predict[rep][fold]) - 1
+                last_sample = max(values_predict[rep][fold])
                 y_pred = values_predict[rep][fold][last_sample]
                 y_true = values_correct[rep][fold][last_sample]
                 scores.append(sklearn_fn(y_true, y_pred, **kwargs))

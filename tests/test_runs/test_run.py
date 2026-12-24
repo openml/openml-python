@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import random
 from time import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,6 +13,7 @@ from openml_sklearn import SklearnExtension
 from sklearn.base import clone
 from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LinearRegression
+from sklearn.metrics import accuracy_score
 from sklearn.model_selection import GridSearchCV
 from sklearn.pipeline import Pipeline
 from sklearn.tree import DecisionTreeClassifier
@@ -19,6 +21,32 @@ from sklearn.tree import DecisionTreeClassifier
 import openml
 from openml import OpenMLRun
 from openml.testing import SimpleImputer, TestBase
+
+
+def test_get_metric_fn_uses_highest_learning_curve_sample(monkeypatch: pytest.MonkeyPatch) -> None:
+    labels = ["negative", "positive"]
+    data = [
+        [0, 0, 3, "positive", "positive"],
+        [0, 0, 1, "negative", "positive"],
+        [0, 1, 2, "negative", "negative"],
+        [0, 1, 4, "positive", "negative"],
+    ]
+    predictions = {
+        "attributes": [
+            ("repeat", "NUMERIC"),
+            ("fold", "NUMERIC"),
+            ("sample", "NUMERIC"),
+            ("prediction", labels),
+            ("correct", labels),
+        ],
+        "data": data,
+    }
+    run = OpenMLRun(task_id=1, flow_id=None, dataset_id=None, data_content=data)
+    task = SimpleNamespace(task_type_id=openml.tasks.TaskType.LEARNING_CURVE)
+    monkeypatch.setattr("openml.runs.run.get_task", lambda _: task)
+    monkeypatch.setattr(run, "_generate_arff_dict", lambda: predictions)
+
+    assert run.get_metric_fn(accuracy_score).tolist() == [1.0, 0.0]
 
 
 class TestRun(TestBase):
