@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import requests
+from scipy.sparse import csr_matrix
 
 import openml
 from openml.datasets import OpenMLDataFeature, OpenMLDataset
@@ -355,6 +356,34 @@ def test_add_illegal_url_ontology():
         raise AssertionError()
     except openml.exceptions.OpenMLServerException as e:
         assert e.code == 1106  # noqa: PT017
+
+
+def test_sparse_arff_to_csr_preserves_explicit_missing_values(tmp_path: Path) -> None:
+    arff_file = tmp_path / "missing-values.arff"
+    arff_file.write_text(
+        "@RELATION measurements\n"
+        "@ATTRIBUTE length NUMERIC\n"
+        "@ATTRIBUTE width NUMERIC\n"
+        "@ATTRIBUTE height NUMERIC\n"
+        "@DATA\n"
+        "{0 2.5, 2 ?}\n"
+        "{1 -1.25}\n",
+        encoding="utf8",
+    )
+    dataset = OpenMLDataset(
+        name="measurements",
+        description="Sparse measurements with an explicit missing value",
+        data_format="sparse_arff",
+        data_file=str(arff_file),
+    )
+
+    values, categorical, names = dataset._parse_data_from_arff(arff_file)
+
+    assert isinstance(values, csr_matrix)
+    assert values.dtype == np.float32
+    assert categorical == [False, False, False]
+    assert names == ["length", "width", "height"]
+    np.testing.assert_array_equal(values.toarray(), [[2.5, 0, np.nan], [0, -1.25, 0]])
 
 
 @pytest.mark.production_server
