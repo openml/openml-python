@@ -199,6 +199,65 @@ def test_get_data_with_ignore_attributes(static_cache_dir):
     assert len(categorical) == 38
 
 
+def test_get_missing_summary_without_missing_values(monkeypatch):
+    """Test missing summary for data without missing values."""
+    dataset = OpenMLDataset(name="example", description="an example dataset")
+    data = pd.DataFrame({"feature": [1, 2], "target": ["a", "b"]})
+    monkeypatch.setattr(dataset, "_load_data", lambda: (data, [False, True], list(data.columns)))
+
+    summary = dataset.get_missing_summary()
+
+    assert summary == {
+        "n_missing_total": 0,
+        "missing_per_column": {"feature": 0, "target": 0},
+    }
+    assert type(summary["n_missing_total"]) is int
+    assert all(type(count) is int for count in summary["missing_per_column"].values())
+
+
+def test_get_missing_summary_with_missing_values(monkeypatch):
+    """Test missing summary counts missing values across multiple columns."""
+    dataset = OpenMLDataset(name="example", description="an example dataset")
+    data = pd.DataFrame({"first": [1, None, 3], "second": [None, "b", None], "complete": [1, 2, 3]})
+    monkeypatch.setattr(dataset, "_load_data", lambda: (data, [False] * 3, list(data.columns)))
+
+    summary = dataset.get_missing_summary()
+
+    assert summary == {
+        "n_missing_total": 3,
+        "missing_per_column": {"first": 1, "second": 2, "complete": 0},
+    }
+    assert type(summary["n_missing_total"]) is int
+    assert all(type(count) is int for count in summary["missing_per_column"].values())
+
+
+def test_get_missing_summary_uses_get_data_column_defaults(monkeypatch):
+    """Test filtered columns are omitted and the default target is included."""
+    dataset = OpenMLDataset(
+        name="example",
+        description="an example dataset",
+        default_target_attribute="target",
+        row_id_attribute="row_id",
+        ignore_attribute="ignored",
+    )
+    data = pd.DataFrame(
+        {
+            "row_id": [None, 2],
+            "ignored": [None, None],
+            "feature": [1, 2],
+            "target": ["a", None],
+        }
+    )
+    monkeypatch.setattr(dataset, "_load_data", lambda: (data, [False] * 4, list(data.columns)))
+
+    summary = dataset.get_missing_summary()
+
+    assert summary == {
+        "n_missing_total": 1,
+        "missing_per_column": {"feature": 0, "target": 1},
+    }
+
+
 @pytest.mark.test_server
 def test_get_data_corrupt_pickle():
     """Test that corrupt pickle files are handled gracefully.

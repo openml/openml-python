@@ -9,6 +9,7 @@
 #
 # * Retrieve evaluations based on different metrics
 # * Fetch evaluations pertaining to a specific task
+# * Retrieve per-fold evaluation values
 # * Sort the obtained results in descending order of the metric
 # * Plot a cumulative distribution function for the evaluations
 # * Compare the top 10 performing flows based on the evaluation performance
@@ -62,6 +63,22 @@ print(evals.head(n=10))
 evals = evals.sort_values(by="value", ascending=False)
 print("\nDisplaying head of sorted dataframe: ")
 print(evals.head())
+
+# %% [markdown]
+# ## Obtaining per-fold evaluation values
+# By default, evaluations contain an aggregate value for each run. To retrieve
+# the values reported for individual repeats and folds instead, set
+# `per_fold=True`. With the default object output, each `OpenMLEvaluation` has
+# these scores in its `values` attribute rather than an aggregate in `value`.
+# With `output_format="dataframe"`, the scores are available in the `values`
+# column.
+
+# %%
+per_fold_evals = openml.evaluations.list_evaluations(
+    function=metric, tasks=[task_id], size=10, per_fold=True
+)
+evaluation = next(iter(per_fold_evals.values()))
+print(evaluation.values)
 
 # %% [markdown]
 # ## Obtaining CDF of metric for chosen task
