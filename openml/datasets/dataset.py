@@ -824,6 +824,35 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
         assert isinstance(y, pd.Series)
         return x, y, categorical_mask, attribute_names
 
+    def get_missing_summary(self) -> dict[str, Any]:
+        """Return the number of missing values in the dataset.
+
+        The summary uses the columns returned by :meth:`get_data` with its
+        default arguments. Row ID and ignored attributes are therefore
+        excluded, while columns with no missing values are included with a
+        count of zero. Since no target is selected separately, the target
+        attribute is included when it is returned by ``get_data()``.
+
+        Returns
+        -------
+        dict
+            A dictionary with the total missing value count and missing value
+            counts for each column.
+
+        Examples
+        --------
+        >>> dataset = openml.datasets.get_dataset(61)
+        >>> dataset.get_missing_summary()
+        """
+        data, _, _, _ = self.get_data()
+        missing_per_column = data.isna().sum()
+        return {
+            "n_missing_total": int(missing_per_column.sum()),
+            "missing_per_column": {
+                column: int(count) for column, count in missing_per_column.items()
+            },
+        }
+
     def _load_features(self) -> None:
         """Load the features metadata from the server and store it in the dataset object."""
         # Delayed Import to avoid circular imports or having to import all of dataset.functions to
