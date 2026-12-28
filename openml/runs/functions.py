@@ -767,6 +767,14 @@ def _run_task_get_arffcontent(  # noqa: PLR0915, PLR0912, C901
                 raise ValueError("test_y cannot be None for classification tasks.")
             if proba_y is None:
                 raise ValueError("proba_y cannot be None for classification tasks.")
+            # Named columns may follow the estimator's class order. Arrays and
+            # DataFrames with default integer columns are already positional.
+            if (
+                isinstance(proba_y, pd.DataFrame)
+                and task.class_labels is not None
+                and not proba_y.columns.equals(pd.RangeIndex(proba_y.shape[1]))
+            ):
+                proba_y = proba_y.loc[:, task.class_labels]
 
             for i, tst_idx in enumerate(test_indices):
                 if task.class_labels is not None:
