@@ -2102,3 +2102,38 @@ def test_joblib_backends(parallel_mock, n_jobs, backend, call_count):
     assert len(res[2]["predictive_accuracy"][0]) == 10
     assert len(res[3]["predictive_accuracy"][0]) == 10
     assert parallel_mock.call_count == call_count
+
+
+@pytest.mark.parametrize(
+    "probabilities",
+    [
+        pd.DataFrame({"green": [0.15, 0.80], "blue": [0.85, 0.20]}, index=[8, 3]),
+        pd.DataFrame({"blue": [0.85, 0.20], "green": [0.15, 0.80]}),
+        pd.DataFrame([[0.85, 0.15], [0.20, 0.80]]),
+        np.array([[0.85, 0.15], [0.20, 0.80]]),
+    ],
+    ids=["reversed-columns", "task-order", "unnamed-columns", "array"],
+)
+def test_class_probability_order(probabilities):
+    """The confidence columns of the ARFF follow the task's class order."""
+    task = mock.Mock(spec=openml.tasks.OpenMLClassificationTask)
+    task.get_split_dimensions.return_value = (1, 1, 1)
+    task.class_labels = ["blue", "green"]
+    labels = np.array(["blue", "green"])
+    fold = (labels, probabilities, np.array([8, 3]), labels, None, OrderedDict())
+    with mock.patch(
+        "openml.runs.functions._run_task_get_arffcontent_parallel_helper",
+        return_value=fold,
+    ):
+        rows, *_ = _run_task_get_arffcontent(
+            model=mock.Mock(),
+            task=task,
+            extension=mock.Mock(),
+            add_local_measures=False,
+            n_jobs=1,
+        )
+
+    assert rows == [
+        [0, 0, 0, 8, "blue", "blue", 0.85, 0.15],
+        [0, 0, 0, 3, "green", "green", 0.20, 0.80],
+    ]
