@@ -9,7 +9,7 @@ import time
 import xml
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlencode, urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse
 
 import requests
 import xmltodict
@@ -27,6 +27,17 @@ from openml.exceptions import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+
+
+def _without_api_key(url: str | None) -> str | None:
+    """Drop the ``api_key`` query parameter, so the URL is safe to store or show."""
+    if url is None:
+        return None
+    parsed_url = urlparse(url)
+    query = [
+        (k, v) for k, v in parse_qsl(parsed_url.query, keep_blank_values=True) if k != "api_key"
+    ]
+    return parsed_url._replace(query=urlencode(query)).geturl()
 
 
 class HTTPCache:
@@ -207,13 +218,13 @@ class HTTPCache:
 
         meta = {
             "status_code": response.status_code,
-            "url": response.url,
+            "url": _without_api_key(response.url),
             "reason": response.reason,
             "encoding": response.encoding,
             "created_at": time.time(),
             "request": {
                 "method": response.request.method if response.request else None,
-                "url": response.request.url if response.request else None,
+                "url": _without_api_key(response.request.url) if response.request else None,
                 "headers": dict(response.request.headers) if response.request else None,
                 "body": response.request.body if response.request else None,
             },
@@ -271,6 +282,14 @@ class HTTPClient:
     @property
     def retry_func(self) -> Callable:
         return self._human_delay if self.retry_policy == RetryPolicy.HUMAN else self._robot_delay
+
+    def _is_openml_url(self, path: str) -> bool:
+        """Whether ``path`` resolves to the configured server, with or without ``www.``."""
+        host, server_host = (
+            urlparse(url).netloc.removeprefix("www.")
+            for url in (urljoin(self.server, path), self.server)
+        )
+        return host == server_host
 
     def _robot_delay(self, n: int) -> float:
         """
@@ -677,7 +696,7 @@ class HTTPClient:
         if actual != md5_checksum:
             raise OpenMLHashException(
                 f"Checksum of downloaded file is unequal to the expected checksum {md5_checksum} "
-                f"when downloading {response.url}.",
+                f"when downloading {_without_api_key(response.url)}.",
             )
 
     def get(
@@ -686,7 +705,7 @@ class HTTPClient:
         *,
         enable_cache: bool = False,
         refresh_cache: bool = False,
-        use_api_key: bool = False,
+        use_api_key: bool | None = None,
         md5_checksum: str | None = None,
         **request_kwargs: Any,
     ) -> Response:
@@ -702,7 +721,8 @@ class HTTPClient:
         refresh_cache : bool, optional
             Whether to ignore existing cached entries.
         use_api_key : bool, optional
-            Whether to include the API key.
+            Whether to include the API key. By default it is included if one is
+            configured and the request goes to the OpenML server.
         md5_checksum : str or None, optional
             Expected MD5 checksum for response validation.
         **request_kwargs : Any
@@ -713,6 +733,10 @@ class HTTPClient:
         requests.Response
             HTTP response.
         """
+        if use_api_key is None:
+            # Dataset files can be hosted elsewhere, and other hosts must not see the key.
+            use_api_key = bool(self.api_key) and self._is_openml_url(path)
+
         return self._request(
             method="GET",
             path=path,

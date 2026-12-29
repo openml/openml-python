@@ -24,7 +24,7 @@ def study_v2(http_client_v2, s3_client) -> StudyV2API:
     return StudyV2API(http=http_client_v2, s3=s3_client)
 
 
-def test_v1_list(study_v1, test_server_v1, test_apikey_v1):  # noqa: ARG001
+def test_v1_list(study_v1, test_server_v1, test_apikey_v1):
     """Test V1 list basic functionality with limit and offset."""
     # Mock response with study list
     mock_response = """<?xml version="1.0" encoding="UTF-8"?>
@@ -65,7 +65,7 @@ def test_v1_list(study_v1, test_server_v1, test_apikey_v1):  # noqa: ARG001
         mock_request.assert_called_once_with(
             method="GET",
             url=test_server_v1 + f"study/list/limit/{limit}/offset/{offset}",
-            params={},
+            params={"api_key": test_apikey_v1},
             data={},
             headers=openml.config._HEADERS,
             files=None,

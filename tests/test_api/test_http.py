@@ -158,6 +158,56 @@ def test_get_with_api_key(http_client, sample_path, test_apikey_v1):
         assert kwargs.get("params", {}).get("api_key") == test_apikey_v1
 
 
+@pytest.mark.parametrize(
+    ("url", "expects_key"),
+    [
+        ("task/1", True),
+        ("https://openml.org/data/v1/download/1/anneal.arff", True),
+        ("https://example.com/anneal.arff", False),
+    ],
+)
+def test_get_sends_configured_api_key_to_openml_only(http_client, url, expects_key):
+    openml.config.use_production_servers()
+    with (
+        openml.config.overwrite_config_context({"apikey": "my-key"}),
+        patch.object(Session, "request") as mock_request,
+    ):
+        mock_request.return_value = Response()
+        mock_request.return_value.status_code = 200
+
+        http_client.get(url)
+
+        assert ("api_key" in mock_request.call_args.kwargs["params"]) == expects_key
+
+
+def test_get_without_configured_api_key(http_client):
+    with (
+        openml.config.overwrite_config_context({"apikey": None}),
+        patch.object(Session, "request") as mock_request,
+    ):
+        mock_request.return_value = Response()
+        mock_request.return_value.status_code = 200
+
+        http_client.get("task/1")
+
+        assert "api_key" not in mock_request.call_args.kwargs["params"]
+
+
+def test_cache_does_not_store_api_key(cache, sample_url_v1):
+    request = Request("GET", sample_url_v1, params={"api_key": "my-key", "a": "b"}).prepare()
+    response = Response()
+    response.status_code = 200
+    response.url = request.url
+    response._content = b"<xml>test</xml>"
+    response.request = request
+
+    key = cache.get_key(sample_url_v1, {"a": "b"})
+    cache.save(key, response)
+
+    assert "my-key" not in (cache._key_to_path(key) / "meta.json").read_text()
+    assert cache.load(key).url == f"{sample_url_v1}?a=b"
+
+
 @pytest.mark.test_server
 def test_get_without_api_key_raises(http_client):
     with (
