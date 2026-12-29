@@ -5,6 +5,7 @@ import os
 import shutil
 from pathlib import Path
 from time import time
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -165,6 +166,34 @@ def test_get_data_with_target_pandas(static_cache_dir):
     assert y.shape == (898,)
 
     assert "class" not in attribute_names
+
+
+@pytest.mark.parametrize(
+    ("data_format", "row", "dtype"),
+    [
+        ("arff", "0,7.5", "float64"),
+        ("sparse_arff", "{1 7.5}", pd.SparseDtype(np.float32, fill_value=0.0)),
+    ],
+)
+def test_get_data_with_single_row_target(
+    tmp_path: Path,
+    data_format: Literal["arff", "sparse_arff"],
+    row: str,
+    dtype: str | pd.SparseDtype,
+) -> None:
+    path = tmp_path / "single.arff"
+    path.write_text(
+        f"@relation single\n@attribute x numeric\n@attribute y numeric\n@data\n{row}\n",
+        encoding="utf-8",
+    )
+    dataset = OpenMLDataset(
+        name="single", description=None, data_format=data_format, data_file=str(path)
+    )
+
+    X, y, _, _ = dataset.get_data(target="y")
+
+    assert X.shape == (1, 1)
+    pd.testing.assert_series_equal(y, pd.Series([7.5], name="y", dtype=dtype))
 
 
 def test_get_data_rowid_and_ignore_and_target(static_cache_dir):

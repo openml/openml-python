@@ -814,7 +814,7 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
             raise ValueError(msg)
 
         x = data.drop(columns=[target_name])
-        y = data[target_name].squeeze()
+        y = data[target_name]
 
         # Finally, remove the target from the list of attributes and categorical mask
         target_index = attribute_names.index(target_name)
