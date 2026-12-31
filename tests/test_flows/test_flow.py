@@ -8,6 +8,7 @@ import html
 import os
 import re
 import time
+import warnings
 from unittest import mock
 
 import pytest
@@ -619,3 +620,136 @@ def test_download_non_scikit_learn_flows():
     assert subflow_2.parameters["batch-size"] is None
     assert len(subflow_2.components) == 0
     assert subflow_2.model is None
+
+
+def test_flow_deduplicate_tags_in_xml():
+    flow = openml.OpenMLFlow(
+        name="test_flow",
+        description="test description",
+        model=None,
+        components={},
+        parameters={},
+        parameters_meta_info={},
+        external_version="1",
+        tags=["a", "b", "a"],
+        language="English",
+        dependencies="",
+    )
+
+    with pytest.warns(UserWarning, match="Duplicate") as record:
+        flow_dict = flow._to_dict()
+    assert "'a'" in str(record[0].message)
+    assert "'b'" not in str(record[0].message)
+    assert flow_dict["oml:flow"]["oml:tag"] == ["a", "b"]
+
+    with pytest.warns(UserWarning, match="Duplicate"):
+        xml = flow._to_xml()
+    parsed = xmltodict.parse(xml)["oml:flow"]
+    assert parsed["oml:tag"] == ["a", "b"]
+    assert xml.count("<oml:tag>") == 2
+
+
+def test_flow_component_deduplicate_tags_in_xml():
+    subflow = openml.OpenMLFlow(
+        name="subflow",
+        description="subflow description",
+        model=None,
+        components={},
+        parameters={},
+        parameters_meta_info={},
+        external_version="1",
+        tags=["s1", "s2", "s1"],
+        language="English",
+        dependencies="",
+    )
+    flow = openml.OpenMLFlow(
+        name="parent_flow",
+        description="parent description",
+        model=None,
+        components={"sub": subflow},
+        parameters={},
+        parameters_meta_info={},
+        external_version="1",
+        tags=["p1"],
+        language="English",
+        dependencies="",
+    )
+
+    with pytest.warns(UserWarning, match="Duplicate") as record:
+        flow_dict = flow._to_dict()
+    assert "'s1'" in str(record[0].message)
+    assert "'s2'" not in str(record[0].message)
+    assert "'p1'" not in str(record[0].message)
+    component_flow = flow_dict["oml:flow"]["oml:component"][0]["oml:flow"]
+    assert component_flow["oml:tag"] == ["s1", "s2"]
+
+
+@pytest.mark.parametrize("tags", [None, [], ["a"], ["a", "b"]])
+def test_flow_unique_empty_tags_no_warning(tags):
+    flow = openml.OpenMLFlow(
+        name="test_flow",
+        description="test description",
+        model=None,
+        components={},
+        parameters={},
+        parameters_meta_info={},
+        external_version="1",
+        tags=tags,
+        language="English",
+        dependencies="",
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        flow_dict = flow._to_dict()
+        xml = flow._to_xml()
+
+    assert not [w for w in caught if issubclass(w.category, UserWarning)]
+    if not tags:
+        assert flow_dict["oml:flow"]["oml:tag"] == []
+        assert "<oml:tag>" not in xml
+    elif tags == ["a"]:
+        assert flow_dict["oml:flow"]["oml:tag"] == ["a"]
+        assert xmltodict.parse(xml)["oml:flow"]["oml:tag"] == "a"
+    else:
+        assert flow_dict["oml:flow"]["oml:tag"] == ["a", "b"]
+        assert xmltodict.parse(xml)["oml:flow"]["oml:tag"] == ["a", "b"]
+
+
+@mock.patch("openml.flows.functions.get_flow")
+@mock.patch("openml.flows.functions.flow_exists")
+@mock.patch.object(requests.Session, "request")
+def test_flow_publish_deduplicates_tags(mock_request, flow_exists_mock, get_flow_mock):
+    flow = openml.OpenMLFlow(
+        name="test_flow",
+        description="test description",
+        model=None,
+        components={},
+        parameters={},
+        parameters_meta_info={},
+        external_version="1",
+        tags=["a", "b", "a"],
+        language="English",
+        dependencies="",
+    )
+    server_flow = copy.deepcopy(flow)
+    server_flow.flow_id = 321
+
+    response = requests.Response()
+    response.status_code = 200
+    response._content = (
+        b'<oml:upload_flow xmlns:oml="http://openml.org/openml">\n'
+        b"  <oml:id>321</oml:id>\n"
+        b"</oml:upload_flow>\n"
+    )
+    mock_request.return_value = response
+    flow_exists_mock.return_value = False
+    get_flow_mock.return_value = server_flow
+
+    with pytest.warns(UserWarning, match="Duplicate"):
+        flow.publish()
+
+    assert flow.flow_id == 321
+    xml_body = mock_request.call_args.kwargs["files"]["description"]
+    assert xmltodict.parse(xml_body)["oml:flow"]["oml:tag"] == ["a", "b"]
+    assert xml_body.count("<oml:tag>") == 2

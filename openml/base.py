@@ -1,9 +1,11 @@
 # License: BSD 3-Clause
 from __future__ import annotations
 
+import warnings
 import webbrowser
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from collections import Counter
+from typing import TYPE_CHECKING, overload
 
 import xmltodict
 
@@ -14,7 +16,7 @@ from openml.utils import ReprMixin
 from .utils import _get_rest_api_type_alias, _tag_openml_base
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 
 class OpenMLBase(ReprMixin, ABC):
@@ -58,6 +60,46 @@ class OpenMLBase(ReprMixin, ABC):
             If value is a List of str, then each item of the list will appear in a separate row.
         """
         # Should be implemented in the base class.
+
+    @overload
+    @staticmethod
+    def _deduplicate_tags(tags: None) -> None: ...
+
+    @overload
+    @staticmethod
+    def _deduplicate_tags(tags: str | Iterable[str]) -> str | list[str]: ...
+
+    @staticmethod
+    def _deduplicate_tags(tags: str | Iterable[str] | None) -> str | list[str] | None:
+        """Deduplicate tags while preserving insertion order.
+
+        Emits a ``UserWarning`` when duplicate tags are removed. Single string
+        tags are returned unchanged so they are not split into characters.
+
+        Parameters
+        ----------
+        tags : str, Iterable[str], or None
+            Tag or collection of tags to deduplicate.
+
+        Returns
+        -------
+        str, list[str], or None
+            Deduplicated tags, or the original value when ``tags`` is ``None`` or a ``str``.
+        """
+        if tags is None or isinstance(tags, str):
+            return tags
+
+        tag_list = list(tags)
+        deduplicated = list(dict.fromkeys(tag_list))
+        if len(deduplicated) < len(tag_list):
+            duplicates = [tag for tag, count in Counter(tag_list).items() if count > 1]
+            warnings.warn(
+                f"Duplicate tags found ({duplicates}); "
+                "duplicates are removed before XML serialization.",
+                UserWarning,
+                stacklevel=3,
+            )
+        return deduplicated
 
     @abstractmethod
     def _to_dict(self) -> dict[str, dict]:

@@ -695,7 +695,7 @@ class OpenMLRun(OpenMLBase):
             description["oml:run"]["oml:run_details"] = self.run_details
         description["oml:run"]["oml:parameter_setting"] = self.parameter_settings
         if self.tags is not None:
-            description["oml:run"]["oml:tag"] = self.tags
+            description["oml:run"]["oml:tag"] = self._deduplicate_tags(self.tags)
         if (self.fold_evaluations is not None and len(self.fold_evaluations) > 0) or (
             self.sample_evaluations is not None and len(self.sample_evaluations) > 0
         ):

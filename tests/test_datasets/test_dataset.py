@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import os
 import shutil
+import warnings
 from pathlib import Path
 from time import time
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 import pytest
 import requests
+import xmltodict
 
 import openml
 from openml.datasets import OpenMLDataFeature, OpenMLDataset
@@ -488,3 +491,117 @@ def test__read_qualities(static_cache_dir, workdir, mocker):
     assert len(qualities) == 106
     assert pickle_mock.load.call_count == 0
     assert pickle_mock.dump.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        (["a", "b", "a"], ["a", "b"]),
+        (("a", "b", "a"), ["a", "b"]),
+        (["x", "y", "x", "z", "y"], ["x", "y", "z"]),
+    ],
+)
+def test_dataset_deduplicate_tags_in_xml(tag, expected):
+    dataset = OpenMLDataset(
+        name="test_dataset",
+        description="test description",
+        data_format="arff",
+        tag=tag,
+    )
+
+    with pytest.warns(UserWarning, match="Duplicate") as record:
+        dataset_dict = dataset._to_dict()
+    msg = str(record[0].message)
+    assert dataset_dict["oml:data_set_description"]["oml:tag"] == expected
+    if expected == ["a", "b"]:
+        assert "'a'" in msg
+        assert "'b'" not in msg
+    else:
+        assert "'x'" in msg
+        assert "'y'" in msg
+        assert "'z'" not in msg
+
+    with pytest.warns(UserWarning, match="Duplicate"):
+        xml = dataset._to_xml()
+    parsed = xmltodict.parse(xml)["oml:data_set_description"]
+    assert parsed["oml:tag"] == expected
+    assert xml.count("<oml:tag>") == len(expected)
+
+
+def test_dataset_single_string_tag_not_split():
+    dataset = OpenMLDataset(
+        name="test_dataset",
+        description="test description",
+        data_format="arff",
+        tag="foo",
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        dataset_dict = dataset._to_dict()
+        xml = dataset._to_xml()
+
+    assert not [w for w in caught if issubclass(w.category, UserWarning)]
+    assert dataset_dict["oml:data_set_description"]["oml:tag"] == "foo"
+    assert xmltodict.parse(xml)["oml:data_set_description"]["oml:tag"] == "foo"
+    assert xml.count("<oml:tag>") == 1
+
+
+@pytest.mark.parametrize("tag", [None, [], ["a"], ["a", "b"], ("a", "b"), {"a", "b"}])
+def test_dataset_unique_empty_none_tags_no_warning(tag):
+    dataset = OpenMLDataset(
+        name="test_dataset",
+        description="test description",
+        data_format="arff",
+        tag=tag,
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        dataset_dict = dataset._to_dict()
+        xml = dataset._to_xml()
+
+    assert not [w for w in caught if issubclass(w.category, UserWarning)]
+    if tag is None:
+        assert "oml:tag" not in dataset_dict["oml:data_set_description"]
+        assert "<oml:tag>" not in xml
+    elif tag == []:
+        assert dataset_dict["oml:data_set_description"]["oml:tag"] == []
+        assert "<oml:tag>" not in xml
+    elif tag == ["a"]:
+        assert dataset_dict["oml:data_set_description"]["oml:tag"] == ["a"]
+        assert xmltodict.parse(xml)["oml:data_set_description"]["oml:tag"] == "a"
+    elif isinstance(tag, set):
+        assert set(dataset_dict["oml:data_set_description"]["oml:tag"]) == tag
+        assert set(xmltodict.parse(xml)["oml:data_set_description"]["oml:tag"]) == tag
+    else:
+        assert list(dataset_dict["oml:data_set_description"]["oml:tag"]) == ["a", "b"]
+        assert xmltodict.parse(xml)["oml:data_set_description"]["oml:tag"] == ["a", "b"]
+
+
+@patch.object(requests.Session, "request")
+def test_dataset_publish_deduplicates_tags(mock_request):
+    response = requests.Response()
+    response.status_code = 200
+    response._content = (
+        b'<oml:upload_data_set xmlns:oml="http://openml.org/openml">\n'
+        b"  <oml:id>789</oml:id>\n"
+        b"</oml:upload_data_set>\n"
+    )
+    mock_request.return_value = response
+
+    dataset = OpenMLDataset(
+        name="test_dataset",
+        description="test description",
+        data_format="arff",
+        url="https://example.org/data.arff",
+        tag=["a", "b", "a"],
+    )
+
+    with pytest.warns(UserWarning, match="Duplicate"):
+        dataset.publish()
+
+    assert dataset.dataset_id == 789
+    xml_body = mock_request.call_args.kwargs["files"]["description"]
+    assert xmltodict.parse(xml_body)["oml:data_set_description"]["oml:tag"] == ["a", "b"]
+    assert xml_body.count("<oml:tag>") == 2

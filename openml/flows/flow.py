@@ -291,7 +291,7 @@ class OpenMLFlow(OpenMLBase):
             components.append(component_dict)
 
         flow_dict["oml:component"] = components
-        flow_dict["oml:tag"] = self.tags
+        flow_dict["oml:tag"] = self._deduplicate_tags(self.tags)
         for attribute in ["binary_url", "binary_format", "binary_md5"]:
             _add_if_nonempty(flow_dict, f"oml:{attribute}", getattr(self, attribute))
 
