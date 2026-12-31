@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import os
 import random
+import warnings
 from time import time
+from unittest.mock import patch
 
 import numpy as np
 import pytest
+import requests
 import xmltodict
 from openml_sklearn import SklearnExtension
 from sklearn.base import clone
@@ -399,3 +402,86 @@ class TestRun(TestBase):
 
         recreated_run = openml.runs.functions._create_run_from_xml(xml, from_server=False)
         assert recreated_run.setup_string == SETUP_STRING
+
+
+def test_run_deduplicate_tags_in_xml():
+    run = OpenMLRun(
+        task_id=0,
+        flow_id=None,
+        dataset_id=0,
+        tags=["a", "b", "a"],
+    )
+
+    with pytest.warns(UserWarning, match="Duplicate") as record:
+        run_dict = run._to_dict()
+    assert "'a'" in str(record[0].message)
+    assert "'b'" not in str(record[0].message)
+    assert run_dict["oml:run"]["oml:tag"] == ["a", "b"]
+
+    with pytest.warns(UserWarning, match="Duplicate"):
+        xml = run._to_xml()
+    parsed = xmltodict.parse(xml)["oml:run"]
+    assert parsed["oml:tag"] == ["a", "b"]
+    assert xml.count("<oml:tag>") == 2
+
+    recreated_run = openml.runs.functions._create_run_from_xml(xml, from_server=False)
+    assert recreated_run.tags == ["a", "b"]
+
+
+@pytest.mark.parametrize("tags", [None, [], ["a"], ["a", "b"]])
+def test_run_unique_empty_none_tags_no_warning(tags):
+    run = OpenMLRun(
+        task_id=0,
+        flow_id=None,
+        dataset_id=0,
+        tags=tags,
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        run_dict = run._to_dict()
+        xml = run._to_xml()
+
+    assert not [w for w in caught if issubclass(w.category, UserWarning)]
+    if tags is None:
+        assert "oml:tag" not in run_dict["oml:run"]
+        assert "<oml:tag>" not in xml
+    elif tags == []:
+        assert run_dict["oml:run"]["oml:tag"] == []
+        assert "<oml:tag>" not in xml
+    elif tags == ["a"]:
+        assert run_dict["oml:run"]["oml:tag"] == ["a"]
+        assert xmltodict.parse(xml)["oml:run"]["oml:tag"] == "a"
+    else:
+        assert run_dict["oml:run"]["oml:tag"] == ["a", "b"]
+        assert xmltodict.parse(xml)["oml:run"]["oml:tag"] == ["a", "b"]
+
+
+@patch.object(requests.Session, "request")
+def test_run_publish_deduplicates_tags(mock_request):
+    response = requests.Response()
+    response.status_code = 200
+    response._content = (
+        b'<oml:upload_run xmlns:oml="http://openml.org/openml">\n'
+        b"  <oml:run_id>456</oml:run_id>\n"
+        b"</oml:upload_run>\n"
+    )
+    mock_request.return_value = response
+
+    run = OpenMLRun(
+        task_id=1,
+        flow_id=1,
+        dataset_id=1,
+        parameter_settings=[],
+        tags=["a", "b", "a"],
+    )
+    run.error_message = "test"
+
+    with pytest.warns(UserWarning, match="Duplicate"):
+        run.publish()
+
+    assert run.run_id == 456
+    files = mock_request.call_args.kwargs["files"]
+    _filename, xml_body = files["description"]
+    assert xmltodict.parse(xml_body)["oml:run"]["oml:tag"] == ["a", "b"]
+    assert xml_body.count("<oml:tag>") == 2

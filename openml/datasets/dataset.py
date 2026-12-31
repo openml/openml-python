@@ -91,8 +91,8 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
         Can be a date, hash, or some other type of id.
     citation : str, optional
         Reference(s) that should be cited when building on this data.
-    tag : str, optional
-        Tags, describing the algorithms.
+    tag : str or iterable of str, optional
+        Tags, describing the dataset.
     visibility : str, optional
         Who can see the dataset.
         Typical values: 'Everyone','All my friends','Only me'.
@@ -143,7 +143,7 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
         ignore_attribute: str | list[str] | None = None,
         version_label: str | None = None,
         citation: str | None = None,
-        tag: str | None = None,
+        tag: str | Iterable[str] | None = None,
         visibility: str | None = None,
         original_data_url: str | None = None,
         paper_url: str | None = None,
@@ -1046,6 +1046,8 @@ class OpenMLDataset(OpenMLBase):  # noqa: PLW1641, RUF100
         for prop in props:
             content = getattr(self, prop, None)
             if content is not None:
+                if prop == "tag":
+                    content = self._deduplicate_tags(content)
                 prop_values["oml:" + prop] = content
 
         return {
