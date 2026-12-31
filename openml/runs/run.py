@@ -505,7 +505,13 @@ class OpenMLRun(OpenMLBase):
 
         return arff_dict
 
-    def get_metric_fn(self, sklearn_fn: Callable, kwargs: dict | None = None) -> np.ndarray:  # noqa: PLR0915, PLR0912, C901
+    def get_metric_fn(  # noqa: PLR0915, PLR0912, C901
+        self,
+        sklearn_fn: Callable,
+        kwargs: dict | None = None,
+        *,
+        use_probs: bool = False,
+    ) -> np.ndarray:
         """Calculates metric scores based on predicted values. Assumes the
         run has been executed locally (and contains run_data). Furthermore,
         it assumes that the 'correct' or 'truth' attribute is specified in
@@ -519,6 +525,17 @@ class OpenMLRun(OpenMLBase):
             accepts ``y_true``, ``y_pred`` and ``**kwargs``
         kwargs : dict
             kwargs for the function
+        use_probs : bool, default=False
+            If True, pass the predicted class probabilities to ``sklearn_fn``
+            instead of the predicted labels. Use this for metrics such as
+            ``roc_auc_score`` and ``log_loss``. Only supported for
+            classification and learning curve tasks.
+
+            For binary tasks ``y_pred`` holds the probability of the second
+            class label, otherwise it has one column per class. ``y_true``
+            holds class indices, in the same order as those columns. If a fold
+            may lack some classes, pass ``labels`` as indices through ``kwargs``,
+            e.g. ``{"labels": range(n_classes)}``.
 
         Returns
         -------
@@ -581,6 +598,27 @@ class OpenMLRun(OpenMLBase):
             sample_idx = attribute_dict["sample"]
             has_samples = True
 
+        confidence_idxs: list[int] = []
+        if use_probs:
+            if task.task_type_id not in (
+                TaskType.SUPERVISED_CLASSIFICATION,
+                TaskType.LEARNING_CURVE,
+            ):
+                raise ValueError(
+                    "`use_probs=True` is only supported for classification and "
+                    "learning curve tasks.",
+                )
+            # Look columns up by label, so their order matches the class indices in `y_true`
+            confidence_names = [
+                f"confidence.{label}" for label in predictions_arff["attributes"][correct_idx][1]
+            ]
+            missing = [name for name in confidence_names if name not in attribute_dict]
+            if missing:
+                raise ValueError(
+                    f"Predicted probabilities are not available, missing attributes: {missing}",
+                )
+            confidence_idxs = [attribute_dict[name] for name in confidence_names]
+
         if (
             predictions_arff["attributes"][predicted_idx][1]
             != predictions_arff["attributes"][correct_idx][1]
@@ -592,7 +630,7 @@ class OpenMLRun(OpenMLBase):
             )
 
         # TODO: these could be cached
-        values_predict: dict[int, dict[int, dict[int, list[float]]]] = {}
+        values_predict: dict[int, dict[int, dict[int, list[Any]]]] = {}
         values_correct: dict[int, dict[int, dict[int, list[float]]]] = {}
         for _line_idx, line in enumerate(predictions_arff["data"]):
             rep = line[repeat_idx]
@@ -607,6 +645,10 @@ class OpenMLRun(OpenMLBase):
                     line[predicted_idx],
                 )
                 correct = predictions_arff["attributes"][predicted_idx][1].index(line[correct_idx])
+                if use_probs:
+                    probabilities = [line[idx] for idx in confidence_idxs]
+                    # scikit-learn expects only the positive class for binary problems
+                    prediction = probabilities[1] if len(probabilities) == 2 else probabilities
             elif task.task_type_id == TaskType.SUPERVISED_REGRESSION:
                 prediction = line[predicted_idx]
                 correct = line[correct_idx]

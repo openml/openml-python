@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import random
 from time import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,6 +13,7 @@ from openml_sklearn import SklearnExtension
 from sklearn.base import clone
 from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LinearRegression
+from sklearn.metrics import accuracy_score, log_loss, mean_squared_error, roc_auc_score
 from sklearn.model_selection import GridSearchCV
 from sklearn.pipeline import Pipeline
 from sklearn.tree import DecisionTreeClassifier
@@ -19,6 +21,90 @@ from sklearn.tree import DecisionTreeClassifier
 import openml
 from openml import OpenMLRun
 from openml.testing import SimpleImputer, TestBase
+
+
+def _run_with_predictions(monkeypatch, labels, rows, confidence_order=None, task_type=None):
+    """Create a run from rows of (fold, probability per label, prediction, truth)."""
+    if confidence_order is None:
+        confidence_order = labels
+    attributes = [("repeat", "NUMERIC"), ("fold", "NUMERIC")]
+    attributes += [(f"confidence.{label}", "NUMERIC") for label in confidence_order]
+    attributes += [("prediction", labels), ("correct", labels), ("truth", labels)]
+    data = [
+        [0, fold, *(probs[label] for label in confidence_order), prediction, truth, truth]
+        for fold, probs, prediction, truth in rows
+    ]
+    run = OpenMLRun(task_id=1, flow_id=None, dataset_id=None, data_content=data)
+    if task_type is None:
+        task_type = openml.tasks.TaskType.SUPERVISED_CLASSIFICATION
+    task = SimpleNamespace(task_type_id=task_type)
+    monkeypatch.setattr("openml.runs.run.get_task", lambda _: task)
+    monkeypatch.setattr(
+        run, "_generate_arff_dict", lambda: {"attributes": attributes, "data": data}
+    )
+    return run
+
+
+# Every row is predicted "no", but the probabilities rank fold 0 perfectly and fold 1 inversely.
+BINARY_ROWS = [
+    (0, {"no": 0.9, "yes": 0.1}, "no", "no"),
+    (0, {"no": 0.6, "yes": 0.4}, "no", "yes"),
+    (1, {"no": 0.6, "yes": 0.4}, "no", "no"),
+    (1, {"no": 0.9, "yes": 0.1}, "no", "yes"),
+]
+
+
+# "yes" first is not alphabetical, and makes "no" the second (positive) class.
+@pytest.mark.parametrize("labels", [["no", "yes"], ["yes", "no"]])
+@pytest.mark.parametrize("confidence_order", [["no", "yes"], ["yes", "no"]])
+def test_get_metric_fn_use_probs_binary(monkeypatch, labels, confidence_order):
+    run = _run_with_predictions(monkeypatch, labels, BINARY_ROWS, confidence_order)
+
+    assert run.get_metric_fn(roc_auc_score, use_probs=True).tolist() == [1.0, 0.0]
+    np.testing.assert_allclose(
+        run.get_metric_fn(log_loss, use_probs=True),
+        [-np.log([0.9, 0.4]).mean(), -np.log([0.6, 0.1]).mean()],
+    )
+
+
+def test_get_metric_fn_uses_labels_by_default(monkeypatch):
+    run = _run_with_predictions(monkeypatch, ["no", "yes"], BINARY_ROWS)
+
+    assert run.get_metric_fn(accuracy_score).tolist() == [0.5, 0.5]
+    assert run.get_metric_fn(roc_auc_score).tolist() == [0.5, 0.5]
+
+
+def test_get_metric_fn_use_probs_multiclass_with_class_missing_from_fold(monkeypatch):
+    rows = [
+        (0, {"c": 0.7, "a": 0.2, "b": 0.1}, "c", "c"),
+        (0, {"c": 0.3, "a": 0.6, "b": 0.1}, "a", "a"),
+    ]
+    run = _run_with_predictions(
+        monkeypatch, ["c", "a", "b"], rows, confidence_order=["a", "b", "c"]
+    )
+
+    scores = run.get_metric_fn(log_loss, kwargs={"labels": range(3)}, use_probs=True)
+
+    np.testing.assert_allclose(scores, [-np.log([0.7, 0.6]).mean()])
+
+
+def test_get_metric_fn_use_probs_requires_confidences(monkeypatch):
+    run = _run_with_predictions(monkeypatch, ["no", "yes"], BINARY_ROWS, confidence_order=["no"])
+
+    with pytest.raises(ValueError, match=r"missing attributes: \['confidence.yes'\]"):
+        run.get_metric_fn(roc_auc_score, use_probs=True)
+
+
+def test_get_metric_fn_use_probs_rejects_regression(monkeypatch):
+    run = _run_with_predictions(
+        monkeypatch,
+        ["no", "yes"],
+        BINARY_ROWS,
+        task_type=openml.tasks.TaskType.SUPERVISED_REGRESSION,
+    )
+
+    with pytest.raises(ValueError, match="only supported for classification"):
+        run.get_metric_fn(mean_squared_error, use_probs=True)
 
 
 class TestRun(TestBase):
